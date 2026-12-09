@@ -106,6 +106,37 @@ azure.workload.identity/use: "true"
 {{- end }}
 
 {{/*
+"true" when the workload identity is kept out of the container that runs the jobs (pipelines.auth.isolation.enabled), validated.
+*/}}
+{{- define "blue-agent.workloadIdentityIsolated" -}}
+{{- if .Values.pipelines.auth.isolation.enabled }}
+{{- if ne (include "blue-agent.agentAuthType" .) "workloadIdentity" }}
+{{- fail "pipelines.auth.isolation.enabled requires pipelines.auth.type \"workloadIdentity\"" }}
+{{- end }}
+{{- if .Values.image.isWindows }}
+{{- fail "pipelines.auth.isolation.enabled is only supported on Linux agents" }}
+{{- end }}
+{{- if semverCompare "<1.29-0" .Capabilities.KubeVersion.Version }}
+{{- fail "pipelines.auth.isolation.enabled requires Kubernetes >= 1.29 (native sidecar containers)" }}
+{{- end }}
+{{- true }}
+{{- end }}
+{{- end }}
+
+{{/*
+Pod annotation telling the Azure Workload Identity webhook to leave the identity out of every container but the ones that register and remove the agent.
+*/}}
+{{- define "blue-agent.workloadIdentityPodAnnotations" -}}
+{{- if eq (include "blue-agent.workloadIdentityIsolated" .) "true" }}
+{{- $skip := list "azp-agent" }}
+{{- range concat (.Values.initContainers | default list) (.Values.sidecarContainers | default list) }}
+{{- $skip = append $skip .name }}
+{{- end }}
+azure.workload.identity/skip-containers: {{ join ";" $skip | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
 Default PodSecurytyContext object to apply to containers.
 
 Can be overriden by setting ".Values.podSecurityContext".
@@ -145,6 +176,129 @@ capabilities:
 {{- end }}
 
 {{/*
+Image of the agent containers.
+*/}}
+{{- define "blue-agent.image" -}}
+{{ .Values.image.repository | required "A value for .Values.image.repository is required" }}:{{ .Values.image.flavor | required "A value for .Values.image.flavor is required" }}-{{ default .Chart.Version .Values.image.version }}
+{{- end }}
+
+{{/*
+Environment of the containers running the agent script, takes the same arguments as "blue-agent.podSharedTemplate".
+*/}}
+{{- define "blue-agent.agentEnv" -}}
+# File logging, should be in a separate volume for performance reasons
+- name: AGENT_DIAGLOGPATH
+  {{- if .Values.image.isWindows }}
+  value: C:\\app-root\\azp-logs
+  {{- else }}
+  value: /app-root/azp-logs
+  {{- end }}
+# Hide the agent credentials from the capabilities, for obvious security reasons
+- name: VSO_AGENT_IGNORE
+  value: AZP_TOKEN,AZP_CLIENT_SECRET
+{{- if not .Values.image.isWindows }}
+# Allow agent to run as root (Linux only)
+- name: AGENT_ALLOW_RUNASROOT
+  value: "1"
+{{- end }}
+# Agent name is dynamically set from arguments
+- name: AZP_AGENT_NAME
+  {{- toYaml .Args.azpAgentName | nindent 2 }}
+{{- if and .Values.secret.create .Values.secret.azureKeyVault.enabled (.Capabilities.APIVersions.Has "secrets-store.csi.x-k8s.io/v1") }}
+# Credentials are read from the files mounted by the Secrets Store CSI Driver
+# The synchronized Kubernetes Secret only exists while a Pod mounts the volume, so it cannot be referenced here: KEDA resolves the env of the job template to scale from zero
+- name: AZP_URL_FILE
+  {{- if .Values.image.isWindows }}
+  value: C:\\secrets-store\\organization-url
+  {{- else }}
+  value: /mnt/secrets-store/organization-url
+  {{- end }}
+- name: AZP_TOKEN_FILE
+  {{- if .Values.image.isWindows }}
+  value: C:\\secrets-store\\personal-access-token
+  {{- else }}
+  value: /mnt/secrets-store/personal-access-token
+  {{- end }}
+{{- else }}
+# Azure DevOps org URL
+- name: AZP_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "blue-agent.secretName" . }}
+      key: organizationURL
+{{- end }}
+# Azure DevOps org pool name
+- name: AZP_POOL
+  value: {{ .Values.pipelines.poolName | quote | required "A value for .Values.pipelines.poolName is required" }}
+{{- if eq (include "blue-agent.agentAuthType" .) "servicePrincipal" }}
+# Azure DevOps service principal allowing the agent to register itself to the pool
+- name: AZP_AUTH
+  value: SP
+- name: AZP_CLIENT_ID
+  value: {{ .Values.pipelines.auth.clientId | required "A value for .Values.pipelines.auth.clientId is required" | quote }}
+- name: AZP_TENANT_ID
+  value: {{ .Values.pipelines.auth.tenantId | required "A value for .Values.pipelines.auth.tenantId is required" | quote }}
+- name: AZP_CLIENT_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "blue-agent.secretName" . }}
+      key: clientSecret
+{{- else if eq (include "blue-agent.agentAuthType" .) "workloadIdentity" }}
+# Microsoft Entra Workload ID allowing the agent to register itself to the pool, the webhook injects the AZURE_* variables
+- name: AZP_AUTH
+  value: WI
+{{- else if not (and .Values.secret.create .Values.secret.azureKeyVault.enabled (.Capabilities.APIVersions.Has "secrets-store.csi.x-k8s.io/v1")) }}
+# Azure DevOps PAT allowing the agent to register itself to the pool
+- name: AZP_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "blue-agent.secretName" . }}
+      key: personalAccessToken
+{{- end }}
+- name: AZP_TEMPLATE_JOB
+  value: {{ .Args.isTemplateJob | quote }}
+{{- if hasKey .Args "idleTimeout" }}
+# Seconds to wait for a job before removing an idle agent, 0 disables the idle timeout
+- name: AZP_IDLE_TIMEOUT
+  value: {{ .Args.idleTimeout | quote }}
+{{- end }}
+# Capabilities: START
+# Note: Used to filter the agents that are triggered by the KEDA scaler, allowing developers to select the right agent for their job.
+# OS flavor
+- name: flavor_{{ .Values.image.flavor | required "A value for .Values.image.flavor is required" }}
+# Blue Agent version
+- name: version_{{ default .Chart.Version .Values.image.version }}
+# Custom
+{{- range .Values.pipelines.capabilities }}
+- name: {{ . }}
+{{- end }}
+# Capabilities: END
+# Custom environment variables
+{{- with .Values.extraEnv }}
+{{- toYaml . | nindent 0 }}
+{{- end }}
+{{- end }}
+
+{{/*
+Volume mounts of the containers running the agent script, besides the job volumes of the agent container.
+*/}}
+{{- define "blue-agent.agentCommonVolumeMounts" -}}
+{{- if and .Values.secret.create .Values.secret.azureKeyVault.enabled (.Capabilities.APIVersions.Has "secrets-store.csi.x-k8s.io/v1") }}
+# Register the Azure Key Vault secret sync
+- name: secrets-store-inline
+  {{- if .Values.image.isWindows }}
+  mountPath: C:\\secrets-store
+  {{- else }}
+  mountPath: /mnt/secrets-store
+  {{- end }}
+  readOnly: true
+{{- end }}
+{{- with .Values.extraVolumeMounts }}
+{{- toYaml . | nindent 0 }}
+{{- end }}
+{{- end }}
+
+{{/*
 Common definition for Pod object.
 
 Usage example:
@@ -165,11 +319,63 @@ imagePullSecrets:
   {{- toYaml . | nindent 2 }}
 {{- end }}
 serviceAccountName: {{ include "blue-agent.serviceAccountName" . }}
+{{- if not (kindIs "invalid" .Values.automountServiceAccountToken) }}
+automountServiceAccountToken: {{ .Values.automountServiceAccountToken }}
+{{- end }}
 securityContext:
   {{- toYaml (mustMergeOverwrite (include "blue-agent.defaultPodSecurityContext" . | fromYaml) .Values.podSecurityContext) | nindent 2 }}
-{{- with .Values.initContainers }}
+{{- /* The template agent only registers, it keeps the identity in its single container */}}
+{{- $isolated := and (eq (include "blue-agent.workloadIdentityIsolated" .) "true") (ne (toString .Args.isTemplateJob) "1") }}
+{{- if or .Values.initContainers $isolated }}
 initContainers:
+  {{- with .Values.initContainers }}
   {{- toYaml . | nindent 2 }}
+  {{- end }}
+  {{- if $isolated }}
+  # Registers the agent with the workload identity and hands its configuration over to the agent container, which gets no identity
+  - name: azp-register
+    securityContext:
+      {{- toYaml (mustMergeOverwrite (include "blue-agent.defaultSecurityContext" . | fromYaml) .Values.securityContext) | nindent 6 }}
+    image: {{ include "blue-agent.image" . | quote }}
+    imagePullPolicy: {{ .Values.image.pullPolicy }}
+    env:
+      {{- include "blue-agent.agentEnv" . | nindent 6 }}
+      - name: AZP_ROLE
+        value: register
+      - name: AZP_CONFIG_DIR
+        value: /app-root/azp-config
+    resources:
+      {{- toYaml .Values.resources | nindent 6 }}
+    volumeMounts:
+      - name: azp-config
+        mountPath: /app-root/azp-config
+      {{- with (include "blue-agent.agentCommonVolumeMounts" . | trim) }}{{ . | nindent 6 }}{{- end }}
+  # Native sidecar, stopped by the kubelet once the agent container has exited: removes the agent with the workload identity
+  - name: azp-unregister
+    restartPolicy: Always
+    securityContext:
+      {{- toYaml (mustMergeOverwrite (include "blue-agent.defaultSecurityContext" . | fromYaml) .Values.securityContext) | nindent 6 }}
+    image: {{ include "blue-agent.image" . | quote }}
+    imagePullPolicy: {{ .Values.image.pullPolicy }}
+    env:
+      {{- include "blue-agent.agentEnv" . | nindent 6 }}
+      - name: AZP_ROLE
+        value: unregister
+      - name: AZP_CONFIG_DIR
+        value: /app-root/azp-config
+      - name: AZP_SIGNAL_DIR
+        value: /app-root/azp-signal
+    resources:
+      {{- toYaml .Values.pipelines.auth.isolation.resources | nindent 6 }}
+    volumeMounts:
+      - name: azp-config
+        mountPath: /app-root/azp-config
+        readOnly: true
+      - name: azp-signal
+        mountPath: /app-root/azp-signal
+        readOnly: true
+      {{- with (include "blue-agent.agentCommonVolumeMounts" . | trim) }}{{ . | nindent 6 }}{{- end }}
+  {{- end }}
 {{- end }}
 terminationGracePeriodSeconds: {{ .Values.pipelines.timeout | int | required "A value for .Values.pipelines.timeout is required" }}
 restartPolicy: {{ .Args.restartPolicy }}
@@ -186,7 +392,7 @@ containers:
   - name: azp-agent
     securityContext:
       {{- toYaml (mustMergeOverwrite (include "blue-agent.defaultSecurityContext" . | fromYaml) .Values.securityContext) | nindent 6 }}
-    image: "{{ .Values.image.repository | required "A value for .Values.image.repository is required" }}:{{ .Values.image.flavor | required "A value for .Values.image.flavor is required" }}-{{ default .Chart.Version .Values.image.version }}"
+    image: {{ include "blue-agent.image" . | quote }}
     imagePullPolicy: {{ .Values.image.pullPolicy }}
     {{- if .Values.image.isWindows }}
     {{- if not .Values.pipelines.cache.volumeEnabled }}
@@ -221,96 +427,15 @@ containers:
             {{- end }}
     {{- end }}
     env:
-      # File logging, should be in a separate volume for performance reasons
-      - name: AGENT_DIAGLOGPATH
-        {{- if .Values.image.isWindows }}
-        value: C:\\app-root\\azp-logs
-        {{- else }}
-        value: /app-root/azp-logs
-        {{- end }}
-      # Hide the agent credentials from the capabilities, for obvious security reasons
-      - name: VSO_AGENT_IGNORE
-        value: AZP_TOKEN,AZP_CLIENT_SECRET
-      {{- if not .Values.image.isWindows }}
-      # Allow agent to run as root (Linux only)
-      - name: AGENT_ALLOW_RUNASROOT
-        value: "1"
-      {{- end }}
-      # Agent name is dynamically set from arguments
-      - name: AZP_AGENT_NAME
-        {{- toYaml .Args.azpAgentName | nindent 8 }}
-      {{- if and .Values.secret.create .Values.secret.azureKeyVault.enabled (.Capabilities.APIVersions.Has "secrets-store.csi.x-k8s.io/v1") }}
-      # Credentials are read from the files mounted by the Secrets Store CSI Driver
-      # The synchronized Kubernetes Secret only exists while a Pod mounts the volume, so it cannot be referenced here: KEDA resolves the env of the job template to scale from zero
-      - name: AZP_URL_FILE
-        {{- if .Values.image.isWindows }}
-        value: C:\\secrets-store\\organization-url
-        {{- else }}
-        value: /mnt/secrets-store/organization-url
-        {{- end }}
-      - name: AZP_TOKEN_FILE
-        {{- if .Values.image.isWindows }}
-        value: C:\\secrets-store\\personal-access-token
-        {{- else }}
-        value: /mnt/secrets-store/personal-access-token
-        {{- end }}
-      {{- else }}
-      # Azure DevOps org URL
-      - name: AZP_URL
-        valueFrom:
-          secretKeyRef:
-            name: {{ include "blue-agent.secretName" . }}
-            key: organizationURL
-      {{- end }}
-      # Azure DevOps org pool name
-      - name: AZP_POOL
-        value: {{ .Values.pipelines.poolName | quote | required "A value for .Values.pipelines.poolName is required" }}
-      {{- if eq (include "blue-agent.agentAuthType" .) "servicePrincipal" }}
-      # Azure DevOps service principal allowing the agent to register itself to the pool
-      - name: AZP_AUTH
-        value: SP
-      - name: AZP_CLIENT_ID
-        value: {{ .Values.pipelines.auth.clientId | required "A value for .Values.pipelines.auth.clientId is required" | quote }}
-      - name: AZP_TENANT_ID
-        value: {{ .Values.pipelines.auth.tenantId | required "A value for .Values.pipelines.auth.tenantId is required" | quote }}
-      - name: AZP_CLIENT_SECRET
-        valueFrom:
-          secretKeyRef:
-            name: {{ include "blue-agent.secretName" . }}
-            key: clientSecret
-      {{- else if eq (include "blue-agent.agentAuthType" .) "workloadIdentity" }}
-      # Microsoft Entra Workload ID allowing the agent to register itself to the pool, the webhook injects the AZURE_* variables
-      - name: AZP_AUTH
-        value: WI
-      {{- else if not (and .Values.secret.create .Values.secret.azureKeyVault.enabled (.Capabilities.APIVersions.Has "secrets-store.csi.x-k8s.io/v1")) }}
-      # Azure DevOps PAT allowing the agent to register itself to the pool
-      - name: AZP_TOKEN
-        valueFrom:
-          secretKeyRef:
-            name: {{ include "blue-agent.secretName" . }}
-            key: personalAccessToken
-      {{- end }}
-      - name: AZP_TEMPLATE_JOB
-        value: {{ .Args.isTemplateJob | quote }}
-      {{- if hasKey .Args "idleTimeout" }}
-      # Seconds to wait for a job before removing an idle agent, 0 disables the idle timeout
-      - name: AZP_IDLE_TIMEOUT
-        value: {{ .Args.idleTimeout | quote }}
-      {{- end }}
-      # Capabilities: START
-      # Note: Used to filter the agents that are triggered by the KEDA scaler, allowing developers to select the right agent for their job.
-      # OS flavor
-      - name: flavor_{{ .Values.image.flavor | required "A value for .Values.image.flavor is required" }}
-      # Blue Agent version
-      - name: version_{{ default .Chart.Version .Values.image.version }}
-      # Custom
-      {{- range .Values.pipelines.capabilities }}
-      - name: {{ . }}
-      {{- end }}
-      # Capabilities: END
-      # Custom environment variables
-      {{- with .Values.extraEnv }}
-      {{- toYaml . | nindent 6 }}
+      {{- include "blue-agent.agentEnv" . | nindent 6 }}
+      {{- if $isolated }}
+      # Runs the agent registered by the azp-register container, the azp-unregister container removes it
+      - name: AZP_ROLE
+        value: run
+      - name: AZP_CONFIG_DIR
+        value: /app-root/azp-config
+      - name: AZP_SIGNAL_DIR
+        value: /app-root/azp-signal
       {{- end }}
     resources:
       {{- toYaml .Values.resources | nindent 6 | required "A value for .Values.resources is required" }}
@@ -334,19 +459,14 @@ containers:
       - name: local-tmp
         mountPath: /app-root/.local/tmp
       {{- end }}
-      {{- if and .Values.secret.create .Values.secret.azureKeyVault.enabled (.Capabilities.APIVersions.Has "secrets-store.csi.x-k8s.io/v1") }}
-      # Register the Azure Key Vault secret sync
-      - name: secrets-store-inline
-        {{- if .Values.image.isWindows }}
-        mountPath: C:\\secrets-store
-        {{- else }}
-        mountPath: /mnt/secrets-store
-        {{- end }}
+      {{- if $isolated }}
+      - name: azp-config
+        mountPath: /app-root/azp-config
         readOnly: true
+      - name: azp-signal
+        mountPath: /app-root/azp-signal
       {{- end }}
-      {{- with .Values.extraVolumeMounts }}
-      {{- toYaml . | nindent 6 }}
-      {{- end }}
+      {{- with (include "blue-agent.agentCommonVolumeMounts" . | trim) }}{{ . | nindent 6 }}{{- end }}
 volumes:
   # Separate volume for file logs
   - name: azp-logs
@@ -391,6 +511,18 @@ volumes:
     emptyDir:
       sizeLimit: {{ .Values.pipelines.tmpdir.size | required "A value for .Values.pipelines.tmpdir.size is required" }}
     {{- end }}
+  {{- end }}
+  {{- if $isolated }}
+  # Agent configuration, written by the azp-register container only
+  - name: azp-config
+    emptyDir:
+      medium: Memory
+      sizeLimit: 1Mi
+  # Removal request of the agent container to the azp-unregister container
+  - name: azp-signal
+    emptyDir:
+      medium: Memory
+      sizeLimit: 1Mi
   {{- end }}
   {{- if and .Values.secret.create .Values.secret.azureKeyVault.enabled (.Capabilities.APIVersions.Has "secrets-store.csi.x-k8s.io/v1") }}
   # Register the Azure Key Vault secret sync

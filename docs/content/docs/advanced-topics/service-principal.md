@@ -82,8 +82,29 @@ pipelines:
 
 The chart annotates the service account with the client ID, labels the agent pods with `azure.workload.identity/use: "true"`, and KEDA follows with its operator identity (`autoscaling.auth.type: workloadIdentity`, `identityId` defaulting to `pipelines.auth.clientId`). The Secret only holds `organizationURL`.
 
-The agent and its jobs do not inherit the `AZURE_*` variables injected by the webhook, so tools reading them (the `azurerm` provider and backend, `DefaultAzureCredential`) keep using the identity of the pipeline service connection. The token file stays readable by the jobs run by the agent, like the cluster credentials of any pod: grant the identity nothing more than the agent pool role (isolating it from the jobs is tracked in [#22](https://github.com/KamorionLabs/blue-agent/issues/22)).
+The agent and its jobs do not inherit the `AZURE_*` variables injected by the webhook, so tools reading them (the `azurerm` provider and backend, `DefaultAzureCredential`) keep using the identity of the pipeline service connection. The token file stays readable by the jobs run by the agent, like the cluster credentials of any pod: a job can act as the agent identity, _Administrator_ of the pool, and register its own agent to receive the jobs of other pipelines. Grant the identity nothing more than the agent pool role, and isolate it from the jobs when the pool is shared.
+
+##### Isolate the identity from the jobs
+
+```yaml
+# values.yaml (extract)
+pipelines:
+  auth:
+    type: workloadIdentity
+    clientId: MY_CLIENT_ID
+    isolation:
+      enabled: true
+# Unless the jobs call the Kubernetes API with the service account
+automountServiceAccountToken: false
+```
+
+The agent container, where the jobs run, then gets neither the token nor the `AZURE_*` variables (pod annotation `azure.workload.identity/skip-containers`). Two containers of the same pod hold the identity instead:
+
+- `azp-register`, an init container, registers the agent and hands its configuration (`.agent`, `.credentials`, `.credentials_rsaparams`) to the agent container through an in-memory volume, read-only for the other containers.
+- `azp-unregister`, a [native sidecar](https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/), removes the agent from the pool through the REST API: after `autoscaling.idleTimeout`, when the agent container asks for it on `SIGTERM`, and when the kubelet stops it once the agent container has exited. Like `config.sh remove`, the removal is refused while a job runs, and retried every 15 seconds.
+
+A job then only gets the credentials of its own service connections, plus the RSA key of its single-use agent, which only lets it listen for that agent's jobs. It requires Linux agents and Kubernetes 1.29 or later. The template agent used by KEDA never runs a job and keeps the identity in its single container. The webhook also skips the containers of `initContainers` and `sidecarContainers`. The sidecar requests are set by `pipelines.auth.isolation.resources`.
 
 #### Container environment variables
 
-Outside of the Helm chart, set `AZP_AUTH=SP`, `AZP_CLIENT_ID`, `AZP_TENANT_ID` and `AZP_CLIENT_SECRET` (or `AZP_CLIENT_SECRET_FILE`, a file containing it) instead of `AZP_TOKEN`. For a workload identity, set `AZP_AUTH=WI` and let the webhook inject `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_FEDERATED_TOKEN_FILE` and `AZURE_AUTHORITY_HOST`.
+Outside of the Helm chart, set `AZP_AUTH=SP`, `AZP_CLIENT_ID`, `AZP_TENANT_ID` and `AZP_CLIENT_SECRET` (or `AZP_CLIENT_SECRET_FILE`, a file containing it) instead of `AZP_TOKEN`. For a workload identity, set `AZP_AUTH=WI` and let the webhook inject `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_FEDERATED_TOKEN_FILE` and `AZURE_AUTHORITY_HOST`. To split the agent across containers as the chart does with `isolation.enabled`, set `AZP_ROLE` to `register`, `run` or `unregister`, with `AZP_CONFIG_DIR` and `AZP_SIGNAL_DIR` (see the header of `start.sh`).

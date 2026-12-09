@@ -1,8 +1,16 @@
 {{- if and (.Values.autoscaling.enabled) (.Capabilities.APIVersions.Has "keda.sh/v1alpha1") -}}
+{{- $data := dict
+  "azpAgentName" (dict "value" (include "blue-agent.fullname" .))
+  "isTemplateJob" "1"
+  "restartPolicy" "Never"
+}}
+{{- $spec := include "blue-agent.podSharedTemplate" (merge (dict "Args" $data) . ) }}
 apiVersion: v1
 kind: Pod
 metadata:
-  name: {{ include "blue-agent.fullname" . }}-{{ .Release.Revision }}
+  # Named after its spec, not the release revision: a Pod spec is immutable, and GitOps tools (Argo CD, Flux) render
+  # the chart with a constant revision, so a changed spec has to be a new Pod.
+  name: {{ include "blue-agent.fullname" . }}-{{ $spec | sha256sum | trunc 8 }}
   labels:
     {{- include "blue-agent.labels" . | nindent 4 }}
     {{- with (include "blue-agent.workloadIdentityPodLabels" . | trim) }}{{ . | nindent 4 }}{{- end }}
@@ -13,10 +21,5 @@ metadata:
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
-  {{- $data := dict
-    "azpAgentName" (dict "value" (include "blue-agent.fullname" .))
-    "isTemplateJob" "1"
-    "restartPolicy" "Never"
-  }}
-  {{- include "blue-agent.podSharedTemplate" (merge (dict "Args" $data) . ) | nindent 2 }}
+  {{- $spec | nindent 2 }}
 {{- end }}

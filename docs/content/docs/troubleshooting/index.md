@@ -6,14 +6,16 @@ weight: 5
 
 ## Understanding Template Container Behavior
 
-### Template container runs for 1 minute then stops
+### Template container stops right after it starts
 
-This is expected behavior. Template containers are designed to run briefly to:
+This is expected behavior. Template containers are designed to:
 
 - Register with Azure DevOps
-- Establish agent capabilities for KEDA
+- Establish agent capabilities for KEDA (the registration reports them)
 - Provide scaling reference information
-- Then stop after 1 minute
+- Then exit without starting the agent
+
+In earlier versions, the template agent stayed online for one minute and could be assigned a real job, which failed when it stopped ("We stopped hearing from agent").
 
 The template agent will remain in your Azure DevOps agent pool as "offline" - this is normal and required for KEDA to function properly.
 
@@ -25,14 +27,14 @@ This error typically occurs when:
 - KEDA has not yet scaled up regular worker agents
 - The system is operating normally during the initial deployment phase
 
-**Solution**: This is expected behavior during deployment. The template container will stop after 1 minute, and KEDA will scale up regular agents when actual jobs are queued.
+**Solution**: This is expected behavior during deployment. KEDA will scale up regular agents when actual jobs are queued.
 
 ### Template agent appears in Azure DevOps but shows as offline
 
 This is normal behavior. The template agent:
 
 - Registers with Azure DevOps to provide capability information
-- Runs for 1 minute then stops (showing as "offline")
+- Is never started, so it shows as "offline" and never receives a job
 - Remains in the pool as a reference for KEDA scaling decisions
 - Should not be manually removed from the pool
 

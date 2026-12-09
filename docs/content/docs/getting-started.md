@@ -106,7 +106,7 @@ A specific version can be pinned with `--version` (e.g. `--version 13.1.0`). Cha
 
 ## Template Container Behavior
 
-When deploying Blue Agent with KEDA auto-scaling enabled, a "template" container will run briefly during deployment. This is expected behavior that registers agent capabilities with Azure DevOps and enables KEDA scaling. The template container runs for 1 minute then stops (remaining as "offline" in the agent pool).
+When deploying Blue Agent with KEDA auto-scaling enabled, a "template" container will run briefly whenever its configuration changes. This is expected behavior that registers agent capabilities with Azure DevOps and enables KEDA scaling. The template container registers the agent then stops without starting it (it remains "offline" in the agent pool and never receives a job).
 
 For detailed information about template container behavior, common errors, and troubleshooting, see the [troubleshooting documentation](../troubleshooting).
 

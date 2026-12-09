@@ -8,8 +8,7 @@ set -e
 #
 # Template Container Logic:
 # - When AZP_TEMPLATE_JOB=1, the agent runs as a template container
-# - Template containers register with Azure DevOps but don't process jobs
-# - They run for 1 minute to establish capabilities, then stop
+# - Template containers register with Azure DevOps (capabilities included) and exit without starting the agent, so they never process jobs
 # - KEDA uses the template agent as a reference for scaling decisions
 # - This prevents scaling errors when no agents are initially available
 #
@@ -258,6 +257,13 @@ config_agent \
 # See: https://stackoverflow.com/a/62183992/12732154
 wait $!
 
+# The configuration already reports the system capabilities KEDA matches against (parent), so the template agent is
+# never started: an online agent, even for a minute, can be assigned a real job and kill it when it stops
+if [ "$is_template_job" == "true" ]; then
+  write_header "Template agent registered with its capabilities, it stays offline"
+  exit 0
+fi
+
 ##
 # Agent execution
 ##
@@ -265,33 +271,27 @@ wait $!
 write_header "Running agent"
 
 # Running it with the --once flag at the end will shut down the agent after the build is executed
-if [ "$is_template_job" == "true" ]; then
-  echo "Agent will be stopped after 1 min"
-  # Run the agent for a minute to allow registration and capability detection
-  timeout --preserve-status 1m bash run-docker.sh "$@" --once &
-else
-  # Unregister on success
-  trap 'unregister; exit 0' EXIT
-  # Unregister on Ctrl+C
-  trap 'unregister; exit 130' INT
-  # Unregister on SIGTERM
-  trap 'unregister; exit 143' TERM
-  # Run the countdown for fast-clean if no job is using the agent after a delay
-  # Disabled (0) for long-lived agents, e.g. when deployed without auto-scaling, otherwise the agent would be removed after the delay and the container would restart in a loop (see #361)
-  idle_timeout="${AZP_IDLE_TIMEOUT:-60}"
-  if ! [[ "$idle_timeout" =~ ^[0-9]+$ ]]; then
-    write_warning "Invalid AZP_IDLE_TIMEOUT value (${idle_timeout}), using the default of 60 seconds"
-    idle_timeout=60
-  fi
-  if [ "$idle_timeout" -gt 0 ]; then
-    echo "Agent will be removed if no job is received within ${idle_timeout} seconds"
-    sleep "$idle_timeout" && unregister &
-  else
-    echo "Idle timeout disabled, agent stays registered until it receives a job"
-  fi
-  # Run the agent
-  bash run-docker.sh "$@" --once &
+# Unregister on success
+trap 'unregister; exit 0' EXIT
+# Unregister on Ctrl+C
+trap 'unregister; exit 130' INT
+# Unregister on SIGTERM
+trap 'unregister; exit 143' TERM
+# Run the countdown for fast-clean if no job is using the agent after a delay
+# Disabled (0) for long-lived agents, e.g. when deployed without auto-scaling, otherwise the agent would be removed after the delay and the container would restart in a loop (see #361)
+idle_timeout="${AZP_IDLE_TIMEOUT:-60}"
+if ! [[ "$idle_timeout" =~ ^[0-9]+$ ]]; then
+  write_warning "Invalid AZP_IDLE_TIMEOUT value (${idle_timeout}), using the default of 60 seconds"
+  idle_timeout=60
 fi
+if [ "$idle_timeout" -gt 0 ]; then
+  echo "Agent will be removed if no job is received within ${idle_timeout} seconds"
+  sleep "$idle_timeout" && unregister &
+else
+  echo "Idle timeout disabled, agent stays registered until it receives a job"
+fi
+# Run the agent
+bash run-docker.sh "$@" --once &
 
 # Fake the exit code of the agent for the prevent Kubernetes to detect the pod as failed (this is intended)
 # See: https://stackoverflow.com/a/62183992/12732154

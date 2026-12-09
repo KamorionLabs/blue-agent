@@ -36,7 +36,7 @@ env:
   # https://github.com/sigstore/cosign/releases
   COSIGN_VERSION: 3.1.4
   # https://github.com/microsoft/azure-pipelines-agent/releases
-  AZP_AGENT_VERSION: 5.281.1
+  AZP_AGENT_VERSION: 5.282.0
   # https://github.com/PowerShell/PowerShell/releases
   # Note: Current LTS is the v7.6.x (v7.4.x is EOL on 2026-11-10), as of 2026-11-03
   POWERSHELL_VERSION: 7.6.9

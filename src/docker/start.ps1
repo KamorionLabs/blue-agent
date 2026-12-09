@@ -5,8 +5,7 @@
 #
 # Template Container Logic:
 # - When AZP_TEMPLATE_JOB=1, the agent runs as a template container
-# - Template containers register with Azure DevOps but don't process jobs
-# - They run for 1 minute to establish capabilities, then stop
+# - Template containers register with Azure DevOps (capabilities included) and exit without starting the agent, so they never process jobs
 # - KEDA uses the template agent as a reference for scaling decisions
 # - This prevents scaling errors when no agents are initially available
 #
@@ -233,6 +232,13 @@ Invoke-Config `
   --url $Env:AZP_URL `
   --work $Env:AZP_WORK
 
+# The configuration already reports the system capabilities KEDA matches against (parent), so the template agent is
+# never started: an online agent, even for a minute, can be assigned a real job and kill it when it stops
+if ($isTemplateJob) {
+  Write-Header "Template agent registered with its capabilities, it stays offline"
+  exit $LASTEXITCODE
+}
+
 ##
 # Agent execution
 ##
@@ -240,40 +246,31 @@ Invoke-Config `
 Write-Header "Running agent"
 
 # Running it with the --once flag at the end will shut down the agent after the build is executed
-if ($isTemplateJob) {
-  Write-Host "Agent will be stopped after 1 min"
-  # Run the agent for a minute to allow registration and capability detection
-  Start-Job -ScriptBlock {
-    Start-Sleep -Seconds 60
-    & run.cmd $Args --once
-  }
-} else {
-  try {
-    # Run the countdown for fast-clean if no job is using the agent after a delay
-    # Disabled (0) for long-lived agents, e.g. when deployed without auto-scaling, otherwise the agent would be removed after the delay and the container would restart in a loop (see #361)
-    $idleTimeout = 60
-    if ($Env:AZP_IDLE_TIMEOUT) {
-      if ($Env:AZP_IDLE_TIMEOUT -match '^[0-9]+$') {
-        $idleTimeout = [int]$Env:AZP_IDLE_TIMEOUT
-      } else {
-        Write-Warning "Invalid AZP_IDLE_TIMEOUT value ($Env:AZP_IDLE_TIMEOUT), using the default of 60 seconds"
-      }
-    }
-    if ($idleTimeout -gt 0) {
-      Write-Host "Agent will be removed if no job is received within $idleTimeout seconds"
-      Start-Job -ScriptBlock {
-        Start-Sleep -Seconds $using:idleTimeout
-        Unregister
-      }
+try {
+  # Run the countdown for fast-clean if no job is using the agent after a delay
+  # Disabled (0) for long-lived agents, e.g. when deployed without auto-scaling, otherwise the agent would be removed after the delay and the container would restart in a loop (see #361)
+  $idleTimeout = 60
+  if ($Env:AZP_IDLE_TIMEOUT) {
+    if ($Env:AZP_IDLE_TIMEOUT -match '^[0-9]+$') {
+      $idleTimeout = [int]$Env:AZP_IDLE_TIMEOUT
     } else {
-      Write-Host "Idle timeout disabled, agent stays registered until it receives a job"
+      Write-Warning "Invalid AZP_IDLE_TIMEOUT value ($Env:AZP_IDLE_TIMEOUT), using the default of 60 seconds"
     }
-    # Run the agent
-    & run.cmd $Args --once
-  } finally {
-    # Unregister on success, Ctrl+C, and SIGTERM
-    Unregister
   }
+  if ($idleTimeout -gt 0) {
+    Write-Host "Agent will be removed if no job is received within $idleTimeout seconds"
+    Start-Job -ScriptBlock {
+      Start-Sleep -Seconds $using:idleTimeout
+      Unregister
+    }
+  } else {
+    Write-Host "Idle timeout disabled, agent stays registered until it receives a job"
+  }
+  # Run the agent
+  & run.cmd $Args --once
+} finally {
+  # Unregister on success, Ctrl+C, and SIGTERM
+  Unregister
 }
 
 ##

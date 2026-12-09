@@ -112,7 +112,7 @@ pipelines:
 helm upgrade --install agent oci://ghcr.io/kamorionlabs/charts/blue-agent --namespace agents --create-namespace --values values.yaml
 ```
 
-The chart annotates the service account with the client ID, labels the agent Pods for the webhook and points KEDA to the same identity (`autoscaling.auth`). From 13.2.1, the `AZURE_*` variables injected by the webhook are not passed to the jobs, so the pipeline service connections keep their own identity. The token file stays readable by the jobs: grant the identity nothing more than the agent pool role (see [#22](https://github.com/KamorionLabs/blue-agent/issues/22)). Details, service principal with a secret and KEDA options: [Service principal and workload identity](https://kamorionlabs.github.io/blue-agent/docs/advanced-topics/service-principal/).
+The chart annotates the service account with the client ID, labels the agent Pods for the webhook and points KEDA to the same identity (`autoscaling.auth`). From 13.2.1, the `AZURE_*` variables injected by the webhook are not passed to the jobs, so the pipeline service connections keep their own identity. The token file stays readable by the jobs unless `pipelines.auth.isolation.enabled` keeps it in an init container and a native sidecar (Linux, Kubernetes 1.29 or later): grant the identity nothing more than the agent pool role. Details, service principal with a secret and KEDA options: [Service principal and workload identity](https://kamorionlabs.github.io/blue-agent/docs/advanced-topics/service-principal/).
 
 ## Documentation
 

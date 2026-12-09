@@ -85,6 +85,19 @@ pipelines:
     tenantId: null
     # Service principal client secret, stored in the Secret with the key "clientSecret"
     clientSecret: null
+    # Keeps the workload identity out of the container that runs the jobs ("workloadIdentity" only, Linux agents, Kubernetes >= 1.29)
+    # Without it, a job can read the projected token and act as the agent identity, Administrator of the pool: register its own agent and receive the jobs of other pipelines
+    # An init container registers the agent and a native sidecar removes it, both with the identity, while the agent container that runs the jobs gets none
+    # The Azure Workload Identity webhook also skips the containers of "initContainers" and "sidecarContainers"
+    isolation:
+      enabled: false
+      # Resources of the sidecar that removes the agent, added to the Pod requests (the init container uses "resources")
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          memory: 128Mi
   # Name of the agent pool
   poolName: null
   # Timeout in seconds, default is 1 hour
@@ -133,6 +146,10 @@ secret:
     name: null
     # Tenant ID of the Azure Key Vault resource
     tenantId: null
+
+# Mounts the Kubernetes API token of the service account in the agent Pods, null keeps the Kubernetes default (true)
+# Set it to false when the jobs need no access to the Kubernetes API, the workload identity token is projected by its own volume
+automountServiceAccountToken: null
 
 # Service account configuration
 serviceAccount:

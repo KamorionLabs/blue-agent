@@ -217,6 +217,7 @@ Usage example:
 }}
 
 "idleTimeout" is optional: when set, it is passed to the agent as AZP_IDLE_TIMEOUT (seconds before an idle agent is removed, 0 disables). Omit it to keep the container default.
+"doNotDisruptDuringJob" is optional: when true, the agent annotates its own Pod with "karpenter.sh/do-not-disrupt" when it starts a job (auto-scaled agents only).
 {{- include "blue-agent.podSharedTemplate" (merge (dict "Args" $data) . ) | nindent 6 }}
 */}}
 {{- define "blue-agent.podSharedTemplate" -}}
@@ -324,6 +325,21 @@ containers:
       # Seconds to wait for a job before removing an idle agent, 0 disables the idle timeout
       - name: AZP_IDLE_TIMEOUT
         value: {{ .Args.idleTimeout | quote }}
+      {{- end }}
+      {{- if .Args.doNotDisruptDuringJob }}
+      # The agent annotates its own Pod with "karpenter.sh/do-not-disrupt" when it starts a job
+      - name: AZP_DO_NOT_DISRUPT_DURING_JOB
+        value: "1"
+      - name: AZP_POD_NAME
+        valueFrom:
+          fieldRef:
+            apiVersion: v1
+            fieldPath: metadata.name
+      - name: AZP_POD_NAMESPACE
+        valueFrom:
+          fieldRef:
+            apiVersion: v1
+            fieldPath: metadata.namespace
       {{- end }}
       # Capabilities: START
       # Note: Used to filter the agents that are triggered by the KEDA scaler, allowing developers to select the right agent for their job.

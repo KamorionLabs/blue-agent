@@ -36,6 +36,11 @@ autoscaling:
   # A KEDA job can be created for a queued pipeline job that another agent picks up first, this delay cleans it up
   # Raise it to reduce agent churn when keeping warm agents (see "minReplicas")
   idleTimeout: 60
+  # Lets Karpenter consolidate the nodes of idle agents while protecting the agents that run a job: an agent annotates its own Pod with
+  # "karpenter.sh/do-not-disrupt: true" when it starts a job. Creates a Role allowing the agents to patch Pods, and a
+  # ValidatingAdmissionPolicy (Kubernetes >= 1.30) limiting that permission to this annotation on the agent's own Pod
+  # Linux agents only; remove "karpenter.sh/do-not-disrupt" from "annotations"
+  doNotDisruptDuringJob: false
   # KEDA ScaledJob scaling strategy: "accurate" (with scaleOnInFlight false) or "default" (with scaleOnInFlight true)
   # See: https://keda.sh/docs/latest/reference/scaledjob-spec/#scalingstrategy
   scalingStrategy: accurate

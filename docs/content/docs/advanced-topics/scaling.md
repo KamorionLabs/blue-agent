@@ -78,6 +78,24 @@ autoscaling:
 
 The same strategy constraints apply as for `autoscaling.schedules`.
 
+#### Consolidation with Karpenter
+
+Karpenter removes or replaces under-used nodes. A node running a job must not be disrupted, while a node with only idle agents, warm agents for example, can be. With `autoscaling.doNotDisruptDuringJob: true`, each agent annotates its own Pod with `karpenter.sh/do-not-disrupt: "true"` as soon as it starts a job; an idle agent has no annotation, and Karpenter can consolidate its node. The agent then gets SIGTERM, unregisters, and KEDA starts a new one elsewhere if the queue or `autoscaling.minReplicas` requires it.
+
+The chart creates:
+
+- A Role allowing the agent service account to patch Pods in the namespace.
+- A [ValidatingAdmissionPolicy](https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/) (Kubernetes >= 1.30) restricting that permission: the agent can only update the Pod its service account token is bound to, and only to add this annotation. Pipeline jobs run in the agent container and can read its token, this is all they can do with it.
+
+Requirements and limits:
+
+- Remove `karpenter.sh/do-not-disrupt` from `annotations`: with it, no agent Pod can be consolidated, and the chart refuses both.
+- The service account token must be mounted in the Pod (Kubernetes default).
+- Linux agents only.
+- A job assigned to an agent while Karpenter is already draining its node is not protected by the annotation, which comes about a second later: on SIGTERM, the agent still waits for the running job before stopping, up to `pipelines.timeout`.
+- Expiration (`expireAfter` of the NodePool) is a forced disruption in Karpenter v1: it ignores `karpenter.sh/do-not-disrupt` and drains the node, waiting up to the NodePool `terminationGracePeriod`. Set it above `pipelines.timeout`, so a running job always gets the time to finish.
+- The chart requires the ValidatingAdmissionPolicy API: without it, the Role alone would let pipeline jobs patch any Pod of the namespace. Helm and Argo CD read it from the cluster; to render the chart offline (`helm template`), add `--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy`. With Argo CD, the policy and its binding are created in sync wave `-1`, before the Role.
+
 #### Without auto-scaling
 
 With `autoscaling.enabled: false`, `replicaCount` agents run in a Deployment. They have no idle timeout: each agent waits for a job, runs it, exits, and is restarted by Kubernetes with a clean workspace. A Helm upgrade restarts the agents, waiting for running jobs up to `pipelines.timeout`.

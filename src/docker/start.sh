@@ -209,6 +209,59 @@ unregister() {
 }
 
 ##
+# Disruption protection
+##
+
+# The agent runs each job in an "Agent.Worker" process
+# The command line of grep itself contains "Agent\.Worker", with the backslash, which does not match
+job_running() {
+  grep -qs 'Agent\.Worker' /proc/[0-9]*/cmdline
+}
+
+# Annotate the Pod with "karpenter.sh/do-not-disrupt" once a job starts, so Karpenter consolidates the nodes of idle agents only
+# The Helm chart allows the service account to add this annotation to its own Pod, and nothing else (ValidatingAdmissionPolicy)
+# A failure is only reported: on SIGTERM, the agent still waits for the running job before stopping
+protect_pod_during_job() {
+  local sa_dir=/var/run/secrets/kubernetes.io/serviceaccount
+  local host="${KUBERNETES_SERVICE_HOST:-kubernetes.default.svc}"
+  local port="${KUBERNETES_SERVICE_PORT_HTTPS:-${KUBERNETES_SERVICE_PORT:-443}}"
+  local i
+
+  # Same address as the in-cluster configuration of client-go, brackets for an IPv6 address
+  if [[ "$host" == *:* ]]; then
+    host="[${host}]"
+  fi
+  local url="https://${host}:${port}/api/v1/namespaces/${AZP_POD_NAMESPACE}/pods/${AZP_POD_NAME}"
+
+  if [ -z "$AZP_POD_NAME" ] || [ -z "$AZP_POD_NAMESPACE" ] || [ ! -r "${sa_dir}/token" ]; then
+    write_warning "Cannot protect the Pod during jobs: AZP_POD_NAME, AZP_POD_NAMESPACE or the service account token is missing"
+    return
+  fi
+
+  until job_running; do
+    sleep 1
+  done
+
+  for i in 1 2 3 4 5; do
+    # Never through the HTTP proxy of the pipelines ("extraEnv"), it cannot reach the cluster API
+    if curl -sSf --max-time 10 \
+      --noproxy '*' \
+      --cacert "${sa_dir}/ca.crt" \
+      --header "Authorization: Bearer $(cat "${sa_dir}/token")" \
+      --header "Content-Type: application/merge-patch+json" \
+      --request PATCH \
+      --data '{"metadata":{"annotations":{"karpenter.sh/do-not-disrupt":"true"}}}' \
+      --output /dev/null \
+      "$url"; then
+      echo "Job started, Pod annotated with karpenter.sh/do-not-disrupt"
+      return
+    fi
+    sleep "$i"
+  done
+  write_warning "Cannot annotate the Pod with karpenter.sh/do-not-disrupt, Karpenter may disrupt it during the job"
+}
+
+##
 # Custom SSL certificates
 ##
 
@@ -302,6 +355,10 @@ if [ "$idle_timeout" -gt 0 ]; then
   sleep "$idle_timeout" && unregister &
 else
   echo "Idle timeout disabled, agent stays registered until it receives a job"
+fi
+# Protect the Pod from Karpenter consolidation while it runs a job (Helm chart "autoscaling.doNotDisruptDuringJob")
+if [ "$AZP_DO_NOT_DISRUPT_DURING_JOB" == "1" ]; then
+  protect_pod_during_job &
 fi
 # Run the agent
 bash run-docker.sh "$@" --once &

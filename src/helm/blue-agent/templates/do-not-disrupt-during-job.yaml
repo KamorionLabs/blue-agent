@@ -1,4 +1,7 @@
 {{- if and .Values.autoscaling.enabled .Values.autoscaling.doNotDisruptDuringJob }}
+{{- if not (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") }}
+{{- fail "autoscaling.doNotDisruptDuringJob requires the ValidatingAdmissionPolicy API (Kubernetes >= 1.30): without it, the Role would let pipeline jobs patch any Pod of the namespace" }}
+{{- end }}
 {{- if .Values.image.isWindows }}
 {{- fail "autoscaling.doNotDisruptDuringJob is only supported by Linux agents" }}
 {{- end }}
@@ -35,6 +38,7 @@ subjects:
     name: {{ include "blue-agent.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
 ---
+# Argo CD creates the policy and its binding (wave -1) before the Role, so the permission never exists without its restriction
 # An agent may only add "karpenter.sh/do-not-disrupt: true" to its own Pod: the Pod UID must be the one its service account token is bound to, and
 # nothing else may change. Pipeline jobs run in the agent container and can use its token, so this is all they can do with it.
 apiVersion: admissionregistration.k8s.io/v1
@@ -43,6 +47,8 @@ metadata:
   name: {{ $policyName }}
   labels:
     {{- include "blue-agent.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -83,6 +89,8 @@ metadata:
   name: {{ $policyName }}
   labels:
     {{- include "blue-agent.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
 spec:
   policyName: {{ $policyName }}
   validationActions: ["Deny"]

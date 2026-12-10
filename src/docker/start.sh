@@ -200,14 +200,9 @@ unregister() {
 ##
 
 # The agent runs each job in an "Agent.Worker" process
+# The command line of grep itself contains "Agent\.Worker", with the backslash, which does not match
 job_running() {
-  local cmdline
-  for cmdline in /proc/[0-9]*/cmdline; do
-    if tr '\0' ' ' < "$cmdline" 2> /dev/null | grep -q 'Agent\.Worker'; then
-      return 0
-    fi
-  done
-  return 1
+  grep -qs 'Agent\.Worker' /proc/[0-9]*/cmdline
 }
 
 # Annotate the Pod with "karpenter.sh/do-not-disrupt" once a job starts, so Karpenter consolidates the nodes of idle agents only
@@ -215,8 +210,15 @@ job_running() {
 # A failure is only reported: on SIGTERM, the agent still waits for the running job before stopping
 protect_pod_during_job() {
   local sa_dir=/var/run/secrets/kubernetes.io/serviceaccount
-  local url="https://kubernetes.default.svc/api/v1/namespaces/${AZP_POD_NAMESPACE}/pods/${AZP_POD_NAME}"
+  local host="${KUBERNETES_SERVICE_HOST:-kubernetes.default.svc}"
+  local port="${KUBERNETES_SERVICE_PORT_HTTPS:-${KUBERNETES_SERVICE_PORT:-443}}"
   local i
+
+  # Same address as the in-cluster configuration of client-go, brackets for an IPv6 address
+  if [[ "$host" == *:* ]]; then
+    host="[${host}]"
+  fi
+  local url="https://${host}:${port}/api/v1/namespaces/${AZP_POD_NAMESPACE}/pods/${AZP_POD_NAME}"
 
   if [ -z "$AZP_POD_NAME" ] || [ -z "$AZP_POD_NAMESPACE" ] || [ ! -r "${sa_dir}/token" ]; then
     write_warning "Cannot protect the Pod during jobs: AZP_POD_NAME, AZP_POD_NAMESPACE or the service account token is missing"
@@ -228,7 +230,9 @@ protect_pod_during_job() {
   done
 
   for i in 1 2 3 4 5; do
+    # Never through the HTTP proxy of the pipelines ("extraEnv"), it cannot reach the cluster API
     if curl -sSf --max-time 10 \
+      --noproxy '*' \
       --cacert "${sa_dir}/ca.crt" \
       --header "Authorization: Bearer $(cat "${sa_dir}/token")" \
       --header "Content-Type: application/merge-patch+json" \

@@ -92,7 +92,9 @@ Requirements and limits:
 - Remove `karpenter.sh/do-not-disrupt` from `annotations`: with it, no agent Pod can be consolidated, and the chart refuses both.
 - The service account token must be mounted in the Pod (Kubernetes default).
 - Linux agents only.
-- A job assigned to an agent while Karpenter is already draining its node is not protected by the annotation, which comes about a second later: on SIGTERM, the agent still waits for the running job before stopping, up to `pipelines.timeout`. Set the NodePool `terminationGracePeriod` above `pipelines.timeout`, so Karpenter never forces it.
+- A job assigned to an agent while Karpenter is already draining its node is not protected by the annotation, which comes about a second later: on SIGTERM, the agent still waits for the running job before stopping, up to `pipelines.timeout`.
+- Expiration (`expireAfter` of the NodePool) is a forced disruption in Karpenter v1: it ignores `karpenter.sh/do-not-disrupt` and drains the node, waiting up to the NodePool `terminationGracePeriod`. Set it above `pipelines.timeout`, so a running job always gets the time to finish.
+- The chart requires the ValidatingAdmissionPolicy API: without it, the Role alone would let pipeline jobs patch any Pod of the namespace. Helm and Argo CD read it from the cluster; to render the chart offline (`helm template`), add `--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy`. With Argo CD, the policy and its binding are created in sync wave `-1`, before the Role.
 
 #### Without auto-scaling
 

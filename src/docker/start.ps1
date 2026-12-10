@@ -161,6 +161,10 @@ if (!(Test-Path $Env:AZP_WORK)) {
   New-Item -Path $Env:AZP_WORK -ItemType Directory
 }
 
+# For security reasons, empty the work directory a previous run of the container may have left (restart of a long-lived agent) -- Sharing data between pipelines is a security risk
+# Done at start, not in a preStop hook: the hook runs before the stop signal, and would delete the files of the job the agent is still finishing
+Get-ChildItem -Path $Env:AZP_WORK -Force | Remove-Item -Recurse -Force
+
 $isTemplateJob = $false
 if ($Env:AZP_TEMPLATE_JOB -eq "1") {
   Write-Warning "Template job enabled, agent cannot be used for running jobs - see documentation for details"

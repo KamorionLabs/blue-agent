@@ -168,6 +168,16 @@ if [ ! -w "$AZP_WORK" ]; then
   mkdir -p "$AZP_WORK"
 fi
 
+# For security reasons, empty the work and temp directories a previous run of the container may have left (restart of a long-lived agent) -- Sharing data between pipelines is a security risk
+# Done at start, not in a preStop hook: the hook runs before SIGTERM, and would delete the files of the job the agent is still finishing
+shopt -s dotglob nullglob
+for dir in "$AZP_WORK" "$TMPDIR"; do
+  if [ -n "$dir" ] && [ -d "$dir" ]; then
+    rm -rf -- "${dir:?}"/*
+  fi
+done
+shopt -u dotglob nullglob
+
 if [ "$AZP_TEMPLATE_JOB" == "1" ]; then
   write_warning "Template job enabled, agent cannot be used for running jobs - see documentation for details"
   is_template_job="true"

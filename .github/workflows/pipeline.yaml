@@ -5,6 +5,8 @@ name: pipeline
 #   - Push on "main": build, push "<flavor>-main", "<flavor>-sha-<sha>" and "<flavor>-<pre-release version>" images, sign them, deploy the docs.
 #   - Push of a "vX.Y.Z" tag: release. Push "<flavor>-X.Y.Z" (+ "<flavor>-X.Y", "<flavor>-X", "<flavor>-latest") images, publish the Helm chart to "oci://ghcr.io/<owner>/charts", create the GitHub release.
 #   - Manual dispatch on a release tag (see "rebuild.yaml"): rebuild and re-push the release images with fresh base images, the chart is not re-published.
+# Image jobs push only "<flavor>-sha-<sha>". The "Tag images" job adds every other tag once all images and the chart are built, so a failed build never leaves a partial release.
+# Transient registry errors are retried in the job, then "retry.yaml" re-runs the failed build and release jobs.
 # Only "GITHUB_TOKEN" and GitHub OIDC (Sigstore keyless signing) are required. Docker Hub, ArtifactHub and Azure integration tests are opt-in through repository variables.
 
 on:
@@ -365,11 +367,11 @@ jobs:
     if: needs.init.outputs.RELEASE == 'true' && github.event_name == 'push'
     needs:
       - build-helm
-      - build-release-win
       - init
-      - merge-linux
       - static-test
+      - tag-images
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       # Create the GitHub release
       contents: write
@@ -454,6 +456,7 @@ jobs:
       - sast-creds
       - sast-semgrep
     runs-on: ${{ matrix.platform == 'linux/amd64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 120
     permissions:
       contents: read
       packages: write
@@ -569,10 +572,12 @@ jobs:
             org.opencontainers.image.documentation=https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
             org.opencontainers.image.vendor=${{ github.repository_owner }}
 
+      # The push to the registry sometimes fails on a transient error ("unknown blob", 400 or 5xx responses), the step is retried once, the second attempt reuses the layers BuildKit already built
       - name: Build and push by digest
         id: build
+        continue-on-error: true
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
+        with: &build-linux-with
           build-args: |
             AWS_CLI_VERSION=${{ env.AWS_CLI_VERSION }}
             AZP_AGENT_VERSION=${{ env.AZP_AGENT_VERSION }}
@@ -604,11 +609,21 @@ jobs:
             ${{ needs.init.outputs.IMAGE }}
             ${{ env.DOCKER_HUB_IMAGE }}
 
+      - name: Wait before retrying the build
+        if: steps.build.outcome == 'failure'
+        run: sleep 60
+
+      - name: Build and push by digest (retry)
+        id: build-retry
+        if: steps.build.outcome == 'failure'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with: *build-linux-with
+
       - name: Export digest
         if: needs.init.outputs.PUBLISH == 'true'
         run: |
           mkdir -p ${{ runner.temp }}/digests
-          digest="${{ steps.build.outputs.digest }}"
+          digest="${{ steps.build-retry.outputs.digest || steps.build.outputs.digest }}"
           touch "${{ runner.temp }}/digests/${digest#sha256:}"
 
       - name: Prepare artifact name
@@ -633,6 +648,7 @@ jobs:
       - init
       - build-linux
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
@@ -731,17 +747,18 @@ jobs:
           tag=$(echo "${{ steps.meta.outputs.tags }}" | grep "^${IMAGE}:" | grep -m1 -- '-sha-')
           echo "tag=$tag" >> $GITHUB_OUTPUT
 
+      # Only the "<flavor>-sha-<sha>" tag, the "Tag images" job adds the other tags
       - name: Create manifest list and push (GitHub Container Registry)
         working-directory: ${{ runner.temp }}/digests
         run: |
-          docker buildx imagetools create $(jq -cr '.tags | map(select(startswith("${{ env.IMAGE }}:")) | "-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+          docker buildx imagetools create $(jq -cr '.tags | map(select(startswith("${{ env.IMAGE }}:") and contains("-sha-")) | "-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
             $(printf '${{ env.IMAGE }}@sha256:%s ' *)
 
       - name: Create manifest list and push (Docker Hub)
         if: env.DOCKER_HUB_IMAGE != ''
         working-directory: ${{ runner.temp }}/digests
         run: |
-          docker buildx imagetools create $(jq -cr '.tags | map(select(startswith("${{ env.DOCKER_HUB_IMAGE }}:")) | "-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+          docker buildx imagetools create $(jq -cr '.tags | map(select(startswith("${{ env.DOCKER_HUB_IMAGE }}:") and contains("-sha-")) | "-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
             $(printf '${{ env.DOCKER_HUB_IMAGE }}@sha256:%s ' *)
 
       - name: Inspect image
@@ -798,6 +815,7 @@ jobs:
       - sast-creds
       - sast-semgrep
     runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
@@ -970,10 +988,26 @@ jobs:
             exit 0
           }
 
-          Write-Host "Pushing"
-          foreach ($tag in $tags) {
-            docker push --quiet $tag
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Only the "<flavor>-sha-<sha>" tags, the "Tag images" job adds the other tags
+          # The push is retried on transient registry errors ("unknown blob", 5xx responses), with an exponential backoff delay
+          $pushTags = $tags | Where-Object { $_ -match ':${{ matrix.os }}-sha-' }
+          foreach ($tag in $pushTags) {
+            Write-Host "Pushing $tag"
+            $i = 1
+            while ($true) {
+              docker push --quiet $tag
+              if ($LASTEXITCODE -eq 0) {
+                break
+              }
+              if ($i -ge 4) {
+                Write-Host "::error::Cannot push $tag"
+                exit 1
+              }
+              $backoff = [math]::Pow(3, $i) * 10
+              Write-Host "retry: docker push returned $LASTEXITCODE, backing off for $backoff seconds and trying again ($i)..."
+              Start-Sleep -Seconds $backoff
+              $i++
+            }
           }
 
       # Keyless signature (Sigstore, GitHub OIDC identity of this workflow), signed once per registry by digest
@@ -1004,6 +1038,110 @@ jobs:
             }
           }
 
+  # Adds the branch, pull request, version and "latest" tags once every image and the chart are built, so a failed build never leaves a partial release
+  # "--prefer-index=false" copies the manifest as is, the digest does not change and the signatures stay valid
+  tag-images:
+    name: Tag images (${{ matrix.os }})
+    if: needs.init.outputs.PUBLISH == 'true'
+    needs:
+      - build-helm
+      - build-release-win
+      - init
+      - merge-linux
+      - static-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          [
+            alpine,
+            azurelinux3,
+            bookworm,
+            trixie,
+            jammy,
+            noble,
+            resolute,
+            ubi8,
+            ubi9,
+            ubi10,
+            win-ltsc2022,
+            win-ltsc2025,
+          ]
+    env:
+      IMAGE: ${{ needs.init.outputs.IMAGE }}
+    steps:
+      - name: Login to registry (GitHub Container Registry)
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Login to registry (Docker Hub)
+        if: env.DOCKER_HUB_IMAGE != ''
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: docker.io
+          username: ${{ vars.DOCKER_HUB_USERNAME }}
+          password: ${{ secrets.DOCKER_HUB_TOKEN }}
+
+      # Required for "docker buildx imagetools" command
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: v${{ env.BUILDX_VERSION }}
+          driver-opts: |
+            image=moby/buildkit:v${{ env.BUILDKIT_VERSION }}
+
+      # Same tags as the image jobs
+      - name: Container meta
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: |
+            ${{ env.IMAGE }}
+            ${{ env.DOCKER_HUB_IMAGE }}
+          flavor: |
+            latest=false
+            prefix=${{ matrix.os }}-
+          tags: |
+            type=raw,value=latest,enable=${{ needs.init.outputs.LATEST == 'true' }}
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}},value=${{ needs.init.outputs.VERSION_FULL }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.init.outputs.VERSION_FULL }},enable=${{ needs.init.outputs.RELEASE == 'true' }}
+            type=semver,pattern={{major}},value=${{ needs.init.outputs.VERSION_FULL }},enable=${{ needs.init.outputs.RELEASE == 'true' }}
+            type=raw,value=${{ needs.init.outputs.VERSION }}-{{date 'YYYYMMDD'}},enable=${{ needs.init.outputs.RELEASE == 'true' }}
+            type=sha,prefix=${{ matrix.os }}-sha-
+
+      - name: Add tags
+        run: |
+          for image in "$IMAGE" "$DOCKER_HUB_IMAGE"; do
+            [ -z "$image" ] && continue
+            source=$(jq -r --arg prefix "${image}:" '[.tags[] | select(startswith($prefix) and contains("-sha-"))] | first // empty' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+            targets=$(jq -r --arg prefix "${image}:" '[.tags[] | select(startswith($prefix) and (contains("-sha-") | not)) | "-t " + .] | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+            if [ -z "$source" ] || [ -z "$targets" ]; then
+              echo "::error::Cannot read the tags of ${image} from the metadata"
+              exit 1
+            fi
+            echo "Tagging $source"
+            for i in 1 2 3 4; do
+              docker buildx imagetools create --prefer-index=false $targets "$source" && break
+              if [ "$i" -eq 4 ]; then
+                echo "::error::Cannot tag $source"
+                exit 1
+              fi
+              backoff=$(( 3 ** i * 10 ))
+              echo "retry: imagetools failed, backing off for $backoff seconds and trying again ($i)..."
+              sleep $backoff
+            done
+          done
+
   deploy-artifacthub-metadata:
     name: Deploy ArtifactHub metadata
     # Opt-in, once the repositories are registered on ArtifactHub (set "ARTIFACTHUB_CONTAINER_REPOSITORY_ID" and/or "ARTIFACTHUB_CHART_REPOSITORY_ID")
@@ -1013,8 +1151,8 @@ jobs:
       && (vars.ARTIFACTHUB_CONTAINER_REPOSITORY_ID != '' || vars.ARTIFACTHUB_CHART_REPOSITORY_ID != '')
     needs:
       - init
-      - merge-linux
       - release-helm
+      - tag-images
     runs-on: ubuntu-24.04
     permissions:
       packages: write
@@ -1059,10 +1197,9 @@ jobs:
     # Opt-in, only with the Docker Hub mirror
     if: needs.init.outputs.RELEASE == 'true' && github.event_name == 'push' && vars.DOCKER_HUB_REPOSITORY != ''
     needs:
-      - build-release-win
       - init
-      - merge-linux
       - static-test
+      - tag-images
     runs-on: ubuntu-24.04
     permissions:
       contents: read

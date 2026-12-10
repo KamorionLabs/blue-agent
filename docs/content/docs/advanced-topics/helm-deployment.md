@@ -84,6 +84,8 @@ By default, the work directory (`pipelines.cache`) and the system temporary dire
 
 Prefer a StorageClass with `volumeBindingMode: WaitForFirstConsumer`, so the volume is created in the zone where the Pod is scheduled.
 
+The agent empties the work directory (`AZP_WORK`) and, on Linux, the temporary directory (`TMPDIR`) each time its container starts, so a restarted agent never sees the files of a previous job. Do not point them to a volume shared between agents (with `extraVolumes`, or a host directory mounted with `docker run -v`): each agent start would delete the work of the others.
+
 Azure Kubernetes Service, the default StorageClass is a Standard SSD, a Premium SSD can be selected for performance:
 
 ```yaml

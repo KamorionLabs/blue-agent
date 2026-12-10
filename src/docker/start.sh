@@ -170,10 +170,13 @@ fi
 
 # For security reasons, empty the work and temp directories a previous run of the container may have left (restart of a long-lived agent) -- Sharing data between pipelines is a security risk
 # Done at start, not in a preStop hook: the hook runs before SIGTERM, and would delete the files of the job the agent is still finishing
+# Without CAP_DAC_OVERRIDE, root cannot delete the entries of a read-only directory (a Go module cache for example): make them writable first,
+# and only warn if some files remain, so the agent still starts
 shopt -s dotglob nullglob
 for dir in "$AZP_WORK" "$TMPDIR"; do
   if [ -n "$dir" ] && [ -d "$dir" ]; then
-    rm -rf -- "${dir:?}"/*
+    chmod -R u+w -- "${dir:?}" 2> /dev/null || true
+    rm -rf -- "${dir:?}"/* || write_warning "Cannot empty ${dir}, files of a previous run may remain"
   fi
 done
 shopt -u dotglob nullglob

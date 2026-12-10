@@ -761,9 +761,18 @@ jobs:
           docker buildx imagetools create $(jq -cr '.tags | map(select(startswith("${{ env.DOCKER_HUB_IMAGE }}:") and contains("-sha-")) | "-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
             $(printf '${{ env.DOCKER_HUB_IMAGE }}@sha256:%s ' *)
 
+      # The registry can answer "not found" for a few seconds after the push, retry with a backoff delay
       - name: Inspect image
         run: |
-          docker buildx imagetools inspect ${{ steps.tag.outputs.tag }}
+          for i in 1 2 3 4 5; do
+            docker buildx imagetools inspect ${{ steps.tag.outputs.tag }} && break
+            if [ "$i" -eq 5 ]; then
+              echo "::error::Cannot inspect ${{ steps.tag.outputs.tag }}"
+              exit 1
+            fi
+            echo "retry: inspect failed, backing off for $(( i * 10 )) seconds and trying again ($i)..."
+            sleep $(( i * 10 ))
+          done
 
       # Keyless signature (Sigstore, GitHub OIDC identity of this workflow), the image index is signed once by digest, "--recursive" also signs each platform manifest
       # Cosign is retried to avoid breaking the build when the container registry is slow or throttle, with an exponential backoff delay with jitter

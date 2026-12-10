@@ -734,7 +734,7 @@ jobs:
           tags: |
             type=raw,value=latest,enable=${{ needs.init.outputs.LATEST == 'true' }}
             type=ref,event=branch
-            type=ref,event=pr
+            type=ref,event=pr,prefix=${{ matrix.os }}-pr-
             type=semver,pattern={{version}},value=${{ needs.init.outputs.VERSION_FULL }}
             type=semver,pattern={{major}}.{{minor}},value=${{ needs.init.outputs.VERSION_FULL }},enable=${{ needs.init.outputs.RELEASE == 'true' }}
             type=semver,pattern={{major}},value=${{ needs.init.outputs.VERSION_FULL }},enable=${{ needs.init.outputs.RELEASE == 'true' }}
@@ -904,7 +904,7 @@ jobs:
           tags: |
             type=raw,value=latest,enable=${{ needs.init.outputs.LATEST == 'true' }}
             type=ref,event=branch
-            type=ref,event=pr
+            type=ref,event=pr,prefix=${{ matrix.os }}-pr-
             type=semver,pattern={{version}},value=${{ needs.init.outputs.VERSION_FULL }}
             type=semver,pattern={{major}}.{{minor}},value=${{ needs.init.outputs.VERSION_FULL }},enable=${{ needs.init.outputs.RELEASE == 'true' }}
             type=semver,pattern={{major}},value=${{ needs.init.outputs.VERSION_FULL }},enable=${{ needs.init.outputs.RELEASE == 'true' }}
@@ -1121,7 +1121,7 @@ jobs:
           tags: |
             type=raw,value=latest,enable=${{ needs.init.outputs.LATEST == 'true' }}
             type=ref,event=branch
-            type=ref,event=pr
+            type=ref,event=pr,prefix=${{ matrix.os }}-pr-
             type=semver,pattern={{version}},value=${{ needs.init.outputs.VERSION_FULL }}
             type=semver,pattern={{major}}.{{minor}},value=${{ needs.init.outputs.VERSION_FULL }},enable=${{ needs.init.outputs.RELEASE == 'true' }}
             type=semver,pattern={{major}},value=${{ needs.init.outputs.VERSION_FULL }},enable=${{ needs.init.outputs.RELEASE == 'true' }}

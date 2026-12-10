@@ -52,7 +52,7 @@ The work directory and the system temporary directory are [generic ephemeral vol
 
 - `pod has unbound immediate PersistentVolumeClaims`: the StorageClass does not exist, or there is no default StorageClass. Check with `kubectl get storageclass` and set `pipelines.cache.type` and `pipelines.tmpdir.type`.
 - `no Pending workload pods for volume ... to be mounted`: this is a [Longhorn issue](https://github.com/longhorn/longhorn/issues/8072) with ephemeral volumes, fixed in Longhorn 1.6.1.
-- Any other storage that does not support ephemeral volumes: set `pipelines.cache.volumeEnabled` and `pipelines.tmpdir.volumeEnabled` to `false` to use an `emptyDir`, and raise `resources.limits.ephemeral-storage`.
+- Any other storage that does not support ephemeral volumes: set `pipelines.cache.volumeEnabled` and `pipelines.tmpdir.volumeEnabled` to `false` to use an `emptyDir`. The chart adds their size to `resources.limits.ephemeral-storage`.
 
 ## Pods are evicted by Kubernetes with the message `Pod ephemeral local storage usage exceeds the total limit of containers`
 

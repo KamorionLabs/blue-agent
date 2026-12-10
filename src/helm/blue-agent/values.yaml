@@ -105,6 +105,8 @@ pipelines:
     # Examples: "managed-csi" or "managed-csi-premium" on AKS, "gp3" on EKS (StorageClass to create with the EBS CSI driver)
     type: null
     # Enables the cache volume, default is true
+    # false: an emptyDir on the node disk, with no volume to provision at Pod start; its size is added to
+    # resources.limits.ephemeral-storage
     volumeEnabled: true
   # Temporary directory configuration
   tmpdir:
@@ -113,6 +115,8 @@ pipelines:
     # StorageClass of the temp directory volume, the cluster default StorageClass is used if empty
     type: null
     # Enables the temp directory volume, default is true
+    # false: an emptyDir on the node disk, with no volume to provision at Pod start; its size is added to
+    # resources.limits.ephemeral-storage
     volumeEnabled: true
 
 # Secret configuration

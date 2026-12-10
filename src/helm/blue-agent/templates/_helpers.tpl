@@ -145,6 +145,61 @@ capabilities:
 {{- end }}
 
 {{/*
+Convert a Kubernetes quantity of storage (integer, with an optional Ki, Mi, Gi, Ti, k, M, G or T suffix) to bytes.
+*/}}
+{{- define "blue-agent.quantityToBytes" -}}
+{{- $quantity := toString . -}}
+{{- $units := dict "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 "k" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000 -}}
+{{- $number := regexFind "^[0-9]+" $quantity -}}
+{{- $unit := trimPrefix $number $quantity -}}
+{{- if or (not $number) (and $unit (not (hasKey $units $unit))) -}}
+{{- fail (printf "Unsupported storage quantity %q: use an integer with an optional Ki, Mi, Gi, Ti, k, M, G or T suffix" $quantity) -}}
+{{- end -}}
+{{- if $unit -}}
+{{- mul ($number | int64) (get $units $unit) -}}
+{{- else -}}
+{{- $number -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Format a number of bytes as the largest binary unit that divides it exactly.
+*/}}
+{{- define "blue-agent.bytesToQuantity" -}}
+{{- $bytes := . | int64 -}}
+{{- if and (gt $bytes 0) (eq (mod $bytes 1073741824) 0) -}}
+{{- printf "%dGi" (div $bytes 1073741824) -}}
+{{- else if and (gt $bytes 0) (eq (mod $bytes 1048576) 0) -}}
+{{- printf "%dMi" (div $bytes 1048576) -}}
+{{- else -}}
+{{- printf "%d" $bytes -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Resources of the agent container. The kubelet counts emptyDir volumes in the Pod ephemeral storage it compares with the
+sum of the container limits: when the work directory or the system temporary directory is an emptyDir
+(volumeEnabled: false), its size is added to resources.limits.ephemeral-storage, so a job filling it is not evicted.
+Nothing is added when no ephemeral-storage limit is set. Requests are left as set.
+*/}}
+{{- define "blue-agent.resources" -}}
+{{- $resources := deepCopy (.Values.resources | required "A value for .Values.resources is required") -}}
+{{- $emptyDirBytes := 0 | int64 -}}
+{{- if not .Values.pipelines.cache.volumeEnabled -}}
+{{- $emptyDirBytes = add $emptyDirBytes (include "blue-agent.quantityToBytes" (.Values.pipelines.cache.size | required "A value for .Values.pipelines.cache.size is required") | int64) -}}
+{{- end -}}
+{{- if and (not .Values.image.isWindows) (not .Values.pipelines.tmpdir.volumeEnabled) -}}
+{{- $emptyDirBytes = add $emptyDirBytes (include "blue-agent.quantityToBytes" (.Values.pipelines.tmpdir.size | required "A value for .Values.pipelines.tmpdir.size is required") | int64) -}}
+{{- end -}}
+{{- $limits := get $resources "limits" -}}
+{{- if and (gt $emptyDirBytes 0) $limits (hasKey $limits "ephemeral-storage") -}}
+{{- $limitBytes := include "blue-agent.quantityToBytes" (get $limits "ephemeral-storage") | int64 -}}
+{{- $_ := set $limits "ephemeral-storage" (include "blue-agent.bytesToQuantity" (add $limitBytes $emptyDirBytes)) -}}
+{{- end -}}
+{{- toYaml $resources -}}
+{{- end -}}
+
+{{/*
 Common definition for Pod object.
 
 Usage example:
@@ -205,20 +260,17 @@ containers:
       preStop:
         exec:
           command:
-            {{- if not .Values.pipelines.cache.volumeEnabled }}
             - bash
             - -c
             - |
+              {{- if not .Values.pipelines.cache.volumeEnabled }}
               # For security reasons, force clean the pipeline workspace at restart -- Sharing data bewteen pipelines is a security risk
               rm -rf ${AZP_WORK};
-            {{- end }}
-            {{- if not .Values.pipelines.tmpdir.volumeEnabled }}
-            - bash
-            - -c
-            - |
+              {{- end }}
+              {{- if not .Values.pipelines.tmpdir.volumeEnabled }}
               # For security reasons, force clean the tmpdir at restart -- Sharing data bewteen pipelines is a security risk
               rm -rf ${TMPDIR};
-            {{- end }}
+              {{- end }}
     {{- end }}
     env:
       # File logging, should be in a separate volume for performance reasons
@@ -313,7 +365,7 @@ containers:
       {{- toYaml . | nindent 6 }}
       {{- end }}
     resources:
-      {{- toYaml .Values.resources | nindent 6 | required "A value for .Values.resources is required" }}
+      {{- include "blue-agent.resources" . | nindent 6 }}
     volumeMounts:
       # Separate volume for file logs
       - name: azp-logs

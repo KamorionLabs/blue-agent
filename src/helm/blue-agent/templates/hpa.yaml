@@ -88,6 +88,7 @@ spec:
         {{- $data := dict
           "azpAgentName" (dict "valueFrom" (dict "fieldRef" (dict "apiVersion" "v1" "fieldPath" "metadata.name" )))
           "isTemplateJob" "0"
+          "doNotDisruptDuringJob" .Values.autoscaling.doNotDisruptDuringJob
           "idleTimeout" (required "A value for .Values.autoscaling.idleTimeout is required" .Values.autoscaling.idleTimeout | int | toString)
           "restartPolicy" "Never"
         }}

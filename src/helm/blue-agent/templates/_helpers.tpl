@@ -145,34 +145,37 @@ capabilities:
 {{- end }}
 
 {{/*
-Convert a Kubernetes quantity of storage (integer, with an optional Ki, Mi, Gi, Ti, k, M, G or T suffix) to bytes.
+Convert a Kubernetes quantity of storage to bytes, rounded up: a number, written as a YAML number or a string, with an
+optional decimal part and an optional binary (Ki to Ei), decimal (k to E) or exponent (e9) suffix.
 */}}
 {{- define "blue-agent.quantityToBytes" -}}
-{{- $quantity := toString . -}}
-{{- $units := dict "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 "k" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000 -}}
-{{- $number := regexFind "^[0-9]+" $quantity -}}
-{{- $unit := trimPrefix $number $quantity -}}
-{{- if or (not $number) (and $unit (not (hasKey $units $unit))) -}}
-{{- fail (printf "Unsupported storage quantity %q: use an integer with an optional Ki, Mi, Gi, Ti, k, M, G or T suffix" $quantity) -}}
+{{- $quantity := kindIs "float64" . | ternary (printf "%.0f" .) (toString .) -}}
+{{- $units := dict "" 1 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 "Pi" 1125899906842624 "Ei" 1152921504606846976 "k" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000 "P" 1000000000000000 "E" 1000000000000000000 -}}
+{{- $number := regexFind "^([0-9]+(\\.[0-9]*)?|\\.[0-9]+)" $quantity -}}
+{{- $suffix := trimPrefix $number $quantity -}}
+{{- $multiplier := 0 -}}
+{{- if hasKey $units $suffix -}}
+{{- $multiplier = get $units $suffix -}}
+{{- else if regexMatch "^[eE]\\+?[0-9]{1,2}$" $suffix -}}
+{{- $multiplier = printf "1%s" (repeat (regexFind "[0-9]+$" $suffix | int) "0") -}}
 {{- end -}}
-{{- if $unit -}}
-{{- mul ($number | int64) (get $units $unit) -}}
-{{- else -}}
-{{- $number -}}
+{{- if or (not $number) (not $multiplier) -}}
+{{- fail (printf "Unsupported storage quantity %q: use a number with an optional Ki, Mi, Gi, Ti, Pi, Ei, k, M, G, T, P, E or exponent suffix" $quantity) -}}
 {{- end -}}
+{{- ceil (mulf ($number | float64) ($multiplier | float64)) | int64 -}}
 {{- end -}}
 
 {{/*
-Format a number of bytes as the largest binary unit that divides it exactly.
+Format a number of bytes as a quantity: Gi or G when it divides exactly, otherwise Mi rounded up.
 */}}
 {{- define "blue-agent.bytesToQuantity" -}}
 {{- $bytes := . | int64 -}}
-{{- if and (gt $bytes 0) (eq (mod $bytes 1073741824) 0) -}}
+{{- if eq (mod $bytes 1073741824) 0 -}}
 {{- printf "%dGi" (div $bytes 1073741824) -}}
-{{- else if and (gt $bytes 0) (eq (mod $bytes 1048576) 0) -}}
-{{- printf "%dMi" (div $bytes 1048576) -}}
+{{- else if eq (mod $bytes 1000000000) 0 -}}
+{{- printf "%dG" (div $bytes 1000000000) -}}
 {{- else -}}
-{{- printf "%d" $bytes -}}
+{{- printf "%dMi" (div (add $bytes 1048575) 1048576) -}}
 {{- end -}}
 {{- end -}}
 
@@ -180,7 +183,9 @@ Format a number of bytes as the largest binary unit that divides it exactly.
 Resources of the agent container. The kubelet counts emptyDir volumes in the Pod ephemeral storage it compares with the
 sum of the container limits: when the work directory or the system temporary directory is an emptyDir
 (volumeEnabled: false), its size is added to resources.limits.ephemeral-storage, so a job filling it is not evicted.
-Nothing is added when no ephemeral-storage limit is set. Requests are left as set.
+Nothing is added when no ephemeral-storage limit is set in the values (a default limit from a namespace LimitRange is
+not seen). Requests are left as set. The limit set in the values covers the container writable layer and the azp-logs
+emptyDir (1Gi), which are always there.
 */}}
 {{- define "blue-agent.resources" -}}
 {{- $resources := deepCopy (.Values.resources | required "A value for .Values.resources is required") -}}

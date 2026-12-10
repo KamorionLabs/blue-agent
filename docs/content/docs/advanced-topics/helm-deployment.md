@@ -139,5 +139,6 @@ pipelines:
 The trade-offs:
 
 - The directories share the node disk, its size and IOPS, with the other Pods: size the node disk for the number of agents per node.
-- The kubelet counts `emptyDir` volumes in the Pod ephemeral storage. The chart adds `size` to `resources.limits.ephemeral-storage` (8Gi + 10Gi + 2Gi = 20Gi above), so a job that fills its work directory is not evicted for the Pod limit. A directory that goes over its own `size` still gets the Pod evicted, instead of a "no space left on device" error: keep a margin. `resources.requests.ephemeral-storage` is left as set, raise it to reserve node disk for each agent.
-- `size` must be an integer with an optional `Ki`, `Mi`, `Gi`, `Ti`, `k`, `M`, `G` or `T` suffix.
+- The kubelet counts `emptyDir` volumes in the Pod ephemeral storage. The chart adds `size` to `resources.limits.ephemeral-storage` (8Gi + 10Gi + 2Gi = 20Gi above), so a job that fills its work directory is not evicted for the Pod limit; the limit set in the values keeps covering the container writable layer and the 1Gi `emptyDir` of the agent logs. A directory that goes over its own `size` still gets the Pod evicted, instead of a "no space left on device" error: keep a margin. `resources.requests.ephemeral-storage` is left as set, raise it to reserve node disk for each agent.
+- Only a limit set in the chart values is raised: a default limit that a `LimitRange` of the namespace applies is not seen by the chart, set `resources.limits.ephemeral-storage` explicitly in that case.
+- `size` and `resources.limits.ephemeral-storage` accept the storage quantities of Kubernetes (`10Gi`, `1.5Gi`, `10G`, `10e9`, a number of bytes), except the milli suffix `m`.

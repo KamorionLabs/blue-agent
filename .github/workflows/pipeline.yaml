@@ -747,16 +747,31 @@ jobs:
         id: index
         working-directory: ${{ runner.temp }}/digests
         run: |
+          set -o pipefail
           mkdir -p ${{ runner.temp }}/release-tags
           release_tags=${{ runner.temp }}/release-tags/${{ matrix.os }}
           : > "$release_tags"
           for image in "$IMAGE" "$DOCKER_HUB_IMAGE"; do
             [ -z "$image" ] && continue
             sources=$(printf "${image}@sha256:%s " *)
-            digest="sha256:$(docker buildx imagetools create --dry-run $sources | head -c -1 | sha256sum | cut -d ' ' -f 1)"
+            index=$(docker buildx imagetools create --dry-run $sources)
+            if [ -z "$index" ]; then
+              echo "::error::The dry run of the ${image} index printed nothing"
+              exit 1
+            fi
+            digest="sha256:$(printf '%s' "$index" | sha256sum | cut -d ' ' -f 1)"
             sha_tags=$(jq -r --arg prefix "${image}:" '[.tags[] | select(startswith($prefix) and contains("-sha-")) | "-t " + .] | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON")
             other_tags=$(jq -r --arg prefix "${image}:" '[.tags[] | select(startswith($prefix) and (contains("-sha-") | not))] | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON")
-            docker buildx imagetools create $sha_tags $sources
+            for i in 1 2 3 4; do
+              docker buildx imagetools create $sha_tags $sources < /dev/null && break
+              if [ "$i" -eq 4 ]; then
+                echo "::error::Cannot push the ${image} index"
+                exit 1
+              fi
+              backoff=$(( 3 ** i * 10 ))
+              echo "retry: imagetools failed, backing off for $backoff seconds and trying again ($i)..."
+              sleep $backoff
+            done
 
             # The registry can answer "not found" for a few seconds after the push, retry with a backoff delay
             for i in 1 2 3 4 5; do
@@ -781,7 +796,8 @@ jobs:
           name: release-tags-${{ matrix.os }}
           path: ${{ runner.temp }}/release-tags/${{ matrix.os }}
           if-no-files-found: error
-          retention-days: 1
+          # Long enough to re-run "Tag images" after a weekend
+          retention-days: 7
 
       # Keyless signature (Sigstore, GitHub OIDC identity of this workflow), the image index is signed once by digest, "--recursive" also signs each platform manifest
       # Cosign is retried to avoid breaking the build when the container registry is slow or throttle, with an exponential backoff delay with jitter
@@ -1051,7 +1067,8 @@ jobs:
           name: release-tags-${{ matrix.os }}
           path: ${{ runner.temp }}/release-tags/${{ matrix.os }}
           if-no-files-found: error
-          retention-days: 1
+          # Long enough to re-run "Tag images" after a weekend
+          retention-days: 7
 
       # Keyless signature (Sigstore, GitHub OIDC identity of this workflow), signed once per registry by digest
       # Cosign is retried to avoid breaking the build when the container registry is slow or throttle, with an exponential backoff delay with jitter
@@ -1149,7 +1166,7 @@ jobs:
               echo "Tagging $source ($file): $targets"
               args=$(printf -- '-t %s ' $targets)
               for i in 1 2 3 4; do
-                docker buildx imagetools create --prefer-index=false $args "$source" && break
+                docker buildx imagetools create --prefer-index=false $args "$source" < /dev/null && break
                 if [ "$i" -eq 4 ]; then
                   echo "::error::Cannot tag $source"
                   exit 1

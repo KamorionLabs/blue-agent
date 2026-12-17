@@ -12,7 +12,7 @@ set -e
 # - KEDA uses the template agent as a reference for scaling decisions
 # - This prevents scaling errors when no agents are initially available
 #
-# Agent is always registered. It is removed from the server only when the agent is not a template job. After AZP_IDLE_TIMEOUT secs without a job (default 60), it tries to shut down the agent gracefully, waiting for the current job to finish, if any. Long-lived agents (Helm chart with auto-scaling disabled) set AZP_IDLE_TIMEOUT=0 to stay registered until they receive a job.
+# Agent is always registered. It is removed from the server only when the agent is not a template job. After AZP_IDLE_TIMEOUT secs without a job (default 60), it removes the agent; an agent already running a job is left alone, and removed when it stops after the job. Long-lived agents (Helm chart with auto-scaling disabled) set AZP_IDLE_TIMEOUT=0 to stay registered until they receive a job.
 #
 # Environment variables:
 # - AZP_AGENT_NAME: Agent name (default: hostname)
@@ -352,7 +352,9 @@ if ! [[ "$idle_timeout" =~ ^[0-9]+$ ]]; then
 fi
 if [ "$idle_timeout" -gt 0 ]; then
   echo "Agent will be removed if no job is received within ${idle_timeout} seconds"
-  sleep "$idle_timeout" && unregister &
+  # Only an idle agent is removed: one that already runs a job would refuse the removal and retry every 15 seconds until
+  # the job ends, a config.sh call and a diag log each time. It is removed once the job is done, when the agent stops.
+  (sleep "$idle_timeout" && ! job_running && unregister) &
 else
   echo "Idle timeout disabled, agent stays registered until it receives a job"
 fi

@@ -45,6 +45,7 @@ autoscaling:
   # See: https://keda.sh/docs/latest/reference/scaledjob-spec/#scalingstrategy
   scalingStrategy: accurate
   # Count the pipeline jobs already assigned to an agent in the queue length (KEDA >= 2.21, ignored by older versions), null to omit it
+  # When true, the trigger has no "parent" and counts every job of the pool: serve the pool with this release only
   scaleOnInFlight: false
   # How KEDA combines the values of several triggers: max, min, avg or sum
   multipleScalersCalculation: max

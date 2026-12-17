@@ -56,7 +56,7 @@ With this configuration:
 - At night and on weekends, the cron trigger is inactive and agents only start for queued jobs, then scale back to zero.
 
 {{< callout type="warning" >}}
-The chart refuses schedules with the `accurate` strategy: this strategy only subtracts pending Jobs from the target, so KEDA would create new agents at every polling interval while warm agents are idle. With the `default` strategy, KEDA subtracts all running agents, which requires the scaler to count in-flight jobs (`scaleOnInFlight: true`, KEDA >= 2.21). If other agents outside this Helm release serve the same pool and capabilities, their in-flight jobs are counted too, and KEDA may start a few extra agents, which expire after the idle timeout.
+The chart refuses schedules with the `accurate` strategy: this strategy only subtracts pending Jobs from the target, so KEDA would create new agents at every polling interval while warm agents are idle. With the `default` strategy, KEDA subtracts all running agents, which requires the scaler to count in-flight jobs (`scaleOnInFlight: true`, KEDA >= 2.21). With `scaleOnInFlight: true`, the trigger has no `parent`: Azure DevOps removes `matchedAgents` from a job request once an agent is assigned, so the parent filter would never count the in-flight jobs ([kedacore/keda#8507](https://github.com/kedacore/keda/issues/8507)). The scaler then counts every job of the pool: serve the pool with this Helm release only. Jobs of other agents of the same pool would make KEDA start extra agents, which expire after the idle timeout.
 {{< /callout >}}
 
 #### Custom triggers

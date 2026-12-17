@@ -117,7 +117,12 @@ spec:
     - type: azure-pipelines
       metadata:
         poolName: {{ .Values.pipelines.poolName | quote | required "A value for .Values.pipelines.poolName is required" }}
+        {{- if eq (toString .Values.autoscaling.scaleOnInFlight) "true" }}
+        # No "parent": Azure DevOps drops "matchedAgents" once a job is assigned, so the parent filter would never count
+        # the in-flight jobs (https://github.com/kedacore/keda/issues/8507). Every job of the pool is counted.
+        {{- else }}
         parent: {{ include "blue-agent.fullname" . }}-template
+        {{- end }}
         {{- if not (kindIs "invalid" .Values.autoscaling.scaleOnInFlight) }}
         # Count the jobs already assigned to an agent (KEDA >= 2.21, ignored by older versions)
         scaleOnInFlight: {{ .Values.autoscaling.scaleOnInFlight | toString | quote }}

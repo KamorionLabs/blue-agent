@@ -12,7 +12,7 @@ set -e
 # - KEDA uses the template agent as a reference for scaling decisions
 # - This prevents scaling errors when no agents are initially available
 #
-# Agent is always registered. It is removed from the server only when the agent is not a template job. After AZP_IDLE_TIMEOUT secs without a job (default 60), it removes the agent; an agent already running a job is left alone, and removed when it stops after the job. Long-lived agents (Helm chart with auto-scaling disabled) set AZP_IDLE_TIMEOUT=0 to stay registered until they receive a job.
+# Agent is always registered. It is removed from the server only when the agent is not a template job. After AZP_IDLE_TIMEOUT secs without a job (default 60), it removes the agent and stops it; an agent already running a job is left alone, and removed when it stops after the job. Long-lived agents (Helm chart with auto-scaling disabled) set AZP_IDLE_TIMEOUT=0 to stay registered until they receive a job.
 #
 # Environment variables:
 # - AZP_AGENT_NAME: Agent name (default: hostname)
@@ -194,6 +194,11 @@ write_header "Running agent $AZP_AGENT_NAME in pool $AZP_POOL"
 ##
 
 unregister() {
+  # Already removed, e.g. by the idle timeout: "config.sh remove" would fail and retry forever
+  if [ ! -f .agent ]; then
+    return 0
+  fi
+
   write_header "Removing agent"
 
   # If the agent has some running jobs, the configuration removal process will fail ; so, give it some time to finish the job
@@ -216,6 +221,21 @@ unregister() {
 # The command line of grep itself contains "Agent\.Worker", with the backslash, which does not match
 job_running() {
   grep -qs 'Agent\.Worker' /proc/[0-9]*/cmdline
+}
+
+# Stop the agent listener once it is removed from the server. It does not always stop by itself: depending on when the
+# removal happens, it gets "The signing token has no private key" on its next session request, treats it as retriable and
+# retries every 30 seconds forever, and the Pod keeps running.
+stop_listener() {
+  local cmdline pid
+  for cmdline in /proc/[0-9]*/cmdline; do
+    if grep -qs 'Agent\.Listener' "$cmdline"; then
+      pid="${cmdline#/proc/}"
+      pid="${pid%/cmdline}"
+      echo "Stopping the agent listener (PID ${pid})"
+      kill -TERM "$pid" 2>/dev/null || true
+    fi
+  done
 }
 
 # Annotate the Pod with "karpenter.sh/do-not-disrupt" once a job starts, so Karpenter consolidates the nodes of idle agents only
@@ -354,7 +374,7 @@ if [ "$idle_timeout" -gt 0 ]; then
   echo "Agent will be removed if no job is received within ${idle_timeout} seconds"
   # Only an idle agent is removed: one that already runs a job would refuse the removal and retry every 15 seconds until
   # the job ends, a config.sh call and a diag log each time. It is removed once the job is done, when the agent stops.
-  (sleep "$idle_timeout" && ! job_running && unregister) &
+  (sleep "$idle_timeout" && ! job_running && unregister && stop_listener) &
 else
   echo "Idle timeout disabled, agent stays registered until it receives a job"
 fi
